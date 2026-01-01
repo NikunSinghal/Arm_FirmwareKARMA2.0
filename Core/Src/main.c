@@ -30,8 +30,30 @@
 #include "usbd_cdc_if.h"
 /* USER CODE END Includes */
 
+#define MAX_SERVOS 2
+
+
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+
+
+//NOTE: CHECK PARSE USB COMMAND FOR THE COMMANDS TO TYPE IN SERIAL
+//commands entered in serial monitor
+typedef enum {
+    CMD_UNKNOWN = 0,
+    CMD_PING,
+    CMD_SET_POS,
+    CMD_SET_SPEED,
+    CMD_SET_SPEED_RPM,
+    CMD_GET_POS,
+    CMD_GET_POS_ANGLE,
+    CMD_GET_TORQUE,
+    CMD_GET_BAUD,
+    CMD_GET_SPEED,
+    CMD_GET_SPEED_RPM
+} usb_cmd_t;
+
+
 
 /* USER CODE END PTD */
 
@@ -56,6 +78,19 @@ char mess[100];
 extern uint8_t usb_rx_buffer[128];
 extern uint32_t usb_rx_length;
 extern uint8_t usb_rx_flag;
+
+
+
+
+Servo servos[MAX_SERVOS];// for multiple servos on same line
+
+
+
+
+
+
+
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -68,6 +103,149 @@ static void MX_USART1_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+
+
+
+
+
+
+
+//parses entered command to cases
+usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
+{
+    char cmd[32];
+    uint32_t i = 0;
+
+    if (len == 0 || len >= sizeof(cmd))
+        return CMD_UNKNOWN;
+
+    /* Copy only command token (stop at space / CR / LF) EG: for something entered like SET_POS 80, it parses till blank */
+    while (i < len && data[i] != ' ' && data[i] != '\r' && data[i] != '\n')
+    {
+        cmd[i] = data[i];
+        i++;
+    }
+    cmd[i] = '\0';
+
+    if (!strcmp(cmd, "PING")) return CMD_PING;
+    if (!strcmp(cmd, "SET_POS")) return CMD_SET_POS;
+    if (!strcmp(cmd, "SET_SPEED")) return CMD_SET_SPEED;
+    if (!strcmp(cmd, "SET_SPEED_RPM")) return CMD_SET_SPEED_RPM;
+    if (!strcmp(cmd, "GET_POS")) return CMD_GET_POS;
+    if (!strcmp(cmd, "GET_POS_ANGLE")) return CMD_GET_POS_ANGLE;
+    if (!strcmp(cmd, "GET_TORQUE")) return CMD_GET_TORQUE;
+    if (!strcmp(cmd, "GET_BAUD")) return CMD_GET_BAUD;
+    if (!strcmp(cmd, "GET_SPEED")) return CMD_GET_SPEED;
+    if (!strcmp(cmd, "GET_SPEED_RPM")) return CMD_GET_SPEED_RPM;
+
+    return CMD_UNKNOWN;
+}
+
+
+
+
+
+
+
+
+
+//switch to the entered commands
+void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servo)
+{
+    usb_cmd_t cmd = parse_usb_command(data, len);
+
+    switch (cmd)
+    {
+        case CMD_PING:
+        	//TODO: ping
+
+            break;
+
+        case CMD_SET_POS:
+        {
+            char *p = (char *)data;
+
+            // skip "SET_POS"
+            while (*p && *p != ' ') p++;
+            if (!*p) break;
+            p++;
+
+            int id = atoi(p);     // get servo id from parsed string
+
+            while (*p && *p != ' ') p++;
+            if (!*p) break;
+            p++;
+
+            int angle = atoi(p);  // get angle from parsed string
+
+            setPosition(angle, servos[id]);
+            break;
+        }
+
+
+
+        case CMD_SET_SPEED:
+            // TODO: set speed
+            break;
+
+        case CMD_SET_SPEED_RPM:
+            // TODO: set speed RPM
+            break;
+
+        case CMD_GET_POS_ANGLE:
+            // TODO: get position
+            break;
+
+        case CMD_GET_POS:
+        {
+            char *p = (char *)data;
+
+            // skip command token
+            while (*p && *p != ' ')
+                p++;
+            if (!*p) break;
+            p++;
+
+            int id = atoi(p);   // parse servo id
+
+            // optional: bounds check
+            if (id < 0 || id >= MAX_SERVOS)
+                break;
+
+            char message[32];
+            float angle = getPositionAngle(servos[id]);
+
+            sprintf(message, "%f\r\n", angle);
+            CDC_Transmit_FS((uint8_t *)message, strlen(message));
+
+            break;
+        }
+
+
+        case CMD_GET_TORQUE:
+            // TODO: get torque
+            break;
+
+        case CMD_GET_BAUD:
+            // TODO: get baudrate
+            break;
+
+        case CMD_GET_SPEED:
+            // TODO: get speed
+            break;
+
+        case CMD_GET_SPEED_RPM:
+            // TODO: get speed RPM
+            break;
+
+        default:
+            // TODO: unknown command
+            break;
+    }
+}
+
+
 
 /* USER CODE END 0 */
 
@@ -104,11 +282,11 @@ int main(void)
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
   UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1E6);
-  Servo servo1 = AxelFlow_servo_init(0x01, &servo1_UART_Handle, false);
-  Status_Packet set_status = setCCWLimit(100, servo1);
+  servos[0] = AxelFlow_servo_init(0x01, &servo1_UART_Handle, false);
+  Status_Packet set_status = setCCWLimit(300, servos[0]);
   print_status(set_status, 0);
 
-  set_status = setCWLimit(0, servo1);
+  set_status = setCWLimit(0, servos[0]);
   print_status(set_status, 0);
 
   HAL_Delay(10);
@@ -118,20 +296,29 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  status = setPosition(10, servo1);
-	     print_status(status, 0);
-	     HAL_Delay(1000);
+//	  status = setPosition(10, servo1);
+//	     print_status(status, 0);
+//	     HAL_Delay(1000);
+//
+//		  sprintf(message,"%f\n",getPositionAngle(servo1));
+//		  CDC_Transmit_FS((uint8_t*)message, strlen(message));
+//
+//	     status = setPosition(50, servo1);
+//	     print_status(status, 0);
+//	     HAL_Delay(1000);
+//
+//
+//		  sprintf(message,"%f\n",getPositionAngle(servo1));
+//		  CDC_Transmit_FS((uint8_t*)message, strlen(message));
 
-		  sprintf(message,"%f\n",getPositionAngle(servo1));
-		  CDC_Transmit_FS((uint8_t*)message, strlen(message));
 
-	     status = setPosition(50, servo1);
-	     print_status(status, 0);
-	     HAL_Delay(1000);
+	  if (usb_rx_flag)           // only enter when new data arrives
+	  {
+		  usb_rx_flag = 0;       // clear immediately
+		  USB_Command_Handle(usb_rx_buffer, usb_rx_length, servos);
+		  usb_rx_length = 0;
+	  }
 
-
-		  sprintf(message,"%f\n",getPositionAngle(servo1));
-		  CDC_Transmit_FS((uint8_t*)message, strlen(message));
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
