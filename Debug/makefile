@@ -64,8 +64,8 @@ all: main-build
 main-build: arm_firmware.elf secondary-outputs
 
 # Tool invocations
-arm_firmware.elf arm_firmware.map: $(OBJS) $(USER_OBJS) D:\STM32\ CubeIDE\Workspace\arm_firmware\arm_firmware\STM32F103C8TX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
-	arm-none-eabi-gcc -o "arm_firmware.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m3 -T"D:\STM32 CubeIDE\Workspace\arm_firmware\arm_firmware\STM32F103C8TX_FLASH.ld" --specs=nosys.specs -Wl,-Map="arm_firmware.map" -Wl,--gc-sections -static -u _printf_float --specs=nano.specs -mfloat-abi=soft -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
+arm_firmware.elf arm_firmware.map: $(OBJS) $(USER_OBJS) /Users/kamal/STM32CubeIDE/workspace_1.18.0/arm_firmware/STM32F103C8TX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-gcc -o "arm_firmware.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m3 -T"/Users/kamal/STM32CubeIDE/workspace_1.18.0/arm_firmware/STM32F103C8TX_FLASH.ld" --specs=nosys.specs -Wl,-Map="arm_firmware.map" -Wl,--gc-sections -static -u _printf_float --specs=nano.specs -mfloat-abi=soft -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
 	@echo 'Finished building target: $@'
 	@echo ' '
 

@@ -106,6 +106,24 @@ static void MX_USART1_UART_Init(void);
 
 
 
+static inline void usb_ok(void) {
+    CDC_Transmit_FS((uint8_t*)"OK\r\n", 4);
+}
+
+static inline void usb_err(const char *err) {
+    CDC_Transmit_FS((uint8_t*)err, strlen(err));
+}
+
+static inline int parse_id(char **p) {
+    int id = atoi(*p);
+    if (id < 0 || id >= MAX_SERVOS)
+        return -1;
+    while (**p && **p != ' ') (*p)++;
+    if (**p) (*p)++;
+    return id;
+}
+
+
 
 
 
@@ -149,101 +167,155 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
 
 
 
+Status_Packet setSpeedinRPM(float rpm, Servo servo);
 
-//switch to the entered commands
-void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servo)
+void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
 {
     usb_cmd_t cmd = parse_usb_command(data, len);
+    char *p = (char *)data;
 
     switch (cmd)
     {
-        case CMD_PING:
-        	//TODO: ping
+    case CMD_PING:
+        usb_ok();
+        break;
 
-            break;
+    case CMD_SET_POS:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
 
-        case CMD_SET_POS:
-        {
-            char *p = (char *)data;
+        int id = parse_id(&p);
+        if (id < 0) { usb_err("ERR ID\r\n"); break; }
 
-            // skip "SET_POS"
-            while (*p && *p != ' ') p++;
-            if (!*p) break;
-            p++;
-
-            int id = atoi(p);     // get servo id from parsed string
-
-            while (*p && *p != ' ') p++;
-            if (!*p) break;
-            p++;
-
-            int angle = atoi(p);  // get angle from parsed string
-
-            setPosition(angle, servos[id]);
+        int angle = atoi(p);
+        if (angle < 0 || angle > 300) {
+            usb_err("ERR RANGE\r\n");
             break;
         }
 
+        setPosition(angle, servos[id]);
+        usb_ok();
+        break;
+    }
 
+    case CMD_SET_SPEED:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
 
-        case CMD_SET_SPEED:
-            // TODO: set speed
-            break;
+        int id = parse_id(&p);
+        if (id < 0) { usb_err("ERR ID\r\n"); break; }
 
-        case CMD_SET_SPEED_RPM:
-            // TODO: set speed RPM
-            break;
-
-        case CMD_GET_POS_ANGLE:
-            // TODO: get position
-            break;
-
-        case CMD_GET_POS:
-        {
-            char *p = (char *)data;
-
-            // skip command token
-            while (*p && *p != ' ')
-                p++;
-            if (!*p) break;
-            p++;
-
-            int id = atoi(p);   // parse servo id
-
-            // optional: bounds check
-            if (id < 0 || id >= MAX_SERVOS)
-                break;
-
-            char message[32];
-            float angle = getPositionAngle(servos[id]);
-
-            sprintf(message, "%f\r\n", angle);
-            CDC_Transmit_FS((uint8_t *)message, strlen(message));
-
+        float speed = atof(p);
+        if (speed < 0.0f || speed > 100.0f) {
+            usb_err("ERR RANGE\r\n");
             break;
         }
 
+        setSpeed(speed, servos[id]);
+        usb_ok();
+        break;
+    }
 
-        case CMD_GET_TORQUE:
-            // TODO: get torque
-            break;
+    case CMD_SET_SPEED_RPM:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
 
-        case CMD_GET_BAUD:
-            // TODO: get baudrate
-            break;
+        int id = parse_id(&p);
+        if (id < 0) { usb_err("ERR ID\r\n"); break; }
 
-        case CMD_GET_SPEED:
-            // TODO: get speed
+        float rpm = atof(p);
+        if (rpm < 0.0f) {
+            usb_err("ERR RANGE\r\n");
             break;
+        }
 
-        case CMD_GET_SPEED_RPM:
-            // TODO: get speed RPM
-            break;
+        setSpeedinRPM(rpm, servos[id]);
+        usb_ok();
+        break;
+    }
 
-        default:
-            // TODO: unknown command
+    case CMD_GET_POS:
+    case CMD_GET_POS_ANGLE:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = atoi(p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
             break;
+        }
+
+        float angle = getPositionAngle(servos[id]);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%.3f\r\n", angle);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        break;
+    }
+
+    case CMD_GET_SPEED:
+    case CMD_GET_SPEED_RPM:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = atoi(p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        float rpm = getSpeedRPM(servos[id]);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%.3f\r\n", rpm);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        break;
+    }
+
+    case CMD_GET_TORQUE:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = atoi(p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        float tq = getPresentLoad(servos[id]);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%.3f\r\n", tq);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        break;
+    }
+
+    case CMD_GET_BAUD:
+    {
+        uint32_t baud = scanBaudRate(servos[0]);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%lu\r\n", baud);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        break;
+    }
+
+    default:
+        usb_err("ERR CMD\r\n");
+        break;
     }
 }
+
+
 
 
 
