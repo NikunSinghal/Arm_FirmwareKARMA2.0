@@ -177,7 +177,8 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
     switch (cmd)
     {
     case CMD_PING:
-        usb_ok();
+    	if(ping(servos[0])){        usb_ok();}
+
         break;
 
     case CMD_SET_POS:
