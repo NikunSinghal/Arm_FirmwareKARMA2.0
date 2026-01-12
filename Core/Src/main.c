@@ -187,7 +187,6 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         while (*p && *p != ' ') { p++; }
         if (!*p) { usb_err("ERR ARG\r\n"); break; }
         p++;
-
         int id = parse_id(&p);
         if (id < 0) { usb_err("ERR ID\r\n"); break; }
 
@@ -355,7 +354,8 @@ int main(void)
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
   UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1E6);
-  servos[0] = AxelFlow_servo_init(0x01, &servo1_UART_Handle, false);
+  servos[0] = AxelFlow_servo_init(0x08, &servo1_UART_Handle, false);
+  servos[1]= AxelFlow_servo_init(0x01 ,&servo1_UART_Handle, false);
   Status_Packet set_status = setCCWLimit(300, servos[0]);
   print_status(set_status, 0);
 
@@ -389,6 +389,10 @@ int main(void)
 	  {
 		  usb_rx_flag = 0;       // clear immediately
 		  USB_Command_Handle(usb_rx_buffer, usb_rx_length, servos);
+//		  char msg[32];
+//		  snprintf(msg, sizeof(msg), "%i\r\n", scanID(servos[0]));
+//		  CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+
 		  usb_rx_length = 0;
 	  }
 
