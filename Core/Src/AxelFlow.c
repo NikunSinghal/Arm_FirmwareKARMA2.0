@@ -373,14 +373,23 @@ uint8_t getFirmwareVersion(Servo servo)
 }
 uint8_t scanID(Servo servo)
 {
-	for (uint8_t id = ID_MIN; id < ID_MAX; id++)
-	{
-		servo.id = id;
-		if (ping(servo))
-			return id;
-	}
-	return 0xFF;
+    uint8_t original_id = servo.id;
+
+    for (uint8_t id = ID_MIN; id <= ID_MAX; id++)
+    {
+        servo.id = id;
+        if (ping(servo))
+        {
+            servo.id = original_id;
+            return id;
+        }
+    }
+
+    servo.id = original_id;
+    return 0xFF;   // not found
 }
+
+
 uint32_t scanBaudRate(Servo servo)
 {
 	uint32_t baudRates[9] = {9600, 19200, 57600, 115200, 200000, 250000,

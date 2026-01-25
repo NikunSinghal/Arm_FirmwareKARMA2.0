@@ -47,10 +47,16 @@ typedef enum {
     CMD_SET_SPEED_RPM,
     CMD_GET_POS,
     CMD_GET_POS_ANGLE,
-    CMD_GET_TORQUE,
+    CMD_GET_MAX_TORQUE,
     CMD_GET_BAUD,
     CMD_GET_SPEED,
-    CMD_GET_SPEED_RPM
+	CMD_GET_PRESENT_LOAD,
+	CMD_GET_TORQUE_ENABLE_STATUS,
+	CMD_SET_TORQUE_ENABLE_STATUS,
+    CMD_GET_SPEED_RPM,
+	CMD_GET_ID,
+	CMD_GET_ID_AND_BAUD,
+
 } usb_cmd_t;
 
 
@@ -79,7 +85,7 @@ extern uint8_t usb_rx_buffer[128];
 extern uint32_t usb_rx_length;
 extern uint8_t usb_rx_flag;
 
-
+int idunknown;
 
 
 Servo servos[MAX_SERVOS];// for multiple servos on same line
@@ -152,10 +158,16 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
     if (!strcmp(cmd, "SET_SPEED_RPM")) return CMD_SET_SPEED_RPM;
     if (!strcmp(cmd, "GET_POS")) return CMD_GET_POS;
     if (!strcmp(cmd, "GET_POS_ANGLE")) return CMD_GET_POS_ANGLE;
-    if (!strcmp(cmd, "GET_TORQUE")) return CMD_GET_TORQUE;
+    if (!strcmp(cmd, "GET_MAX_TORQUE")) return CMD_GET_MAX_TORQUE;
+    if (!strcmp(cmd, "GET_PRESENT_LOAD")) return CMD_GET_PRESENT_LOAD;
     if (!strcmp(cmd, "GET_BAUD")) return CMD_GET_BAUD;
     if (!strcmp(cmd, "GET_SPEED")) return CMD_GET_SPEED;
+    if (!strcmp(cmd, "GET_TORQUE_ENABLE_STATUS")) return CMD_GET_TORQUE_ENABLE_STATUS;
+    if (!strcmp(cmd, "SET_TORQUE_ENABLE_STATUS")) return CMD_SET_TORQUE_ENABLE_STATUS;
     if (!strcmp(cmd, "GET_SPEED_RPM")) return CMD_GET_SPEED_RPM;
+    if (!strcmp(cmd, "GET_ID")) return CMD_GET_ID;
+    if (!strcmp(cmd, "GET_ID_AND_BAUD")) return CMD_GET_ID_AND_BAUD;
+
 
     return CMD_UNKNOWN;
 }
@@ -164,6 +176,62 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
 
 
 
+
+
+typedef struct
+{
+    uint8_t  id;
+    uint32_t baud;
+    uint8_t  found;
+} ServoScanResult;
+
+
+ServoScanResult scanIDAndBaud(Servo servo)
+{
+    ServoScanResult result = {
+        .id = 0xFF,
+        .baud = 0,
+        .found = 0
+    };
+
+    uint8_t original_id = servo.id;
+
+    uint32_t baudRates[] = {
+        9600, 19200, 57600, 115200,
+        200000, 250000, 400000, 500000, 1000000
+    };
+
+    UART_HandleTypeDef *huart = &servo.huartx;   // ✅ FIX HERE
+
+    for (uint8_t b = 0; b < sizeof(baudRates)/sizeof(baudRates[0]); b++)
+    {
+        /* reconfigure SAME UART handle in-place */
+        HAL_UART_DeInit(huart);
+        huart->Init.BaudRate = baudRates[b];
+        HAL_HalfDuplex_Init(huart);
+        HAL_Delay(3);
+
+        for (uint8_t id = ID_MIN; id <= ID_MAX; id++)
+        {
+            servo.id = id;
+
+            if (ping(servo))
+            {
+                servo.id = original_id;
+
+                result.id = id;
+                result.baud = baudRates[b];
+                result.found = 1;
+                return result;
+            }
+
+            HAL_Delay(2);
+        }
+    }
+
+    servo.id = original_id;
+    return result;
+}
 
 
 
@@ -177,9 +245,33 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
     switch (cmd)
     {
     case CMD_PING:
-    	if(ping(servos[0])){        usb_ok();}
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+
+        if (!*p) {
+            usb_err("ERR ARG\r\n");
+            break;
+        }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        if (ping(servos[id])) {
+            usb_ok();
+        } else {
+            usb_err("PING ERR\r\n");
+        }
 
         break;
+    }
+
+
+
 
     case CMD_SET_POS:
     {
@@ -281,7 +373,7 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         break;
     }
 
-    case CMD_GET_TORQUE:
+    case CMD_GET_MAX_TORQUE:
     {
         while (*p && *p != ' ') { p++; }
         if (!*p) { usb_err("ERR ARG\r\n"); break; }
@@ -293,7 +385,7 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
             break;
         }
 
-        float tq = getPresentLoad(servos[id]);
+        float tq = getMaxTorque(servos[id]);
         char msg[32];
         snprintf(msg, sizeof(msg), "%.3f\r\n", tq);
         CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
@@ -308,6 +400,113 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
         break;
     }
+
+    case CMD_GET_PRESENT_LOAD:
+    {
+    	while (*p && *p != ' ') { p++; }
+		if (!*p) { usb_err("ERR ARG\r\n"); break; }
+		p++;
+
+		int id = atoi(p);
+		if (id < 0 || id >= MAX_SERVOS) {
+			usb_err("ERR ID\r\n");
+			break;
+		}
+
+		float present_tq = getPresentLoad(servos[id]);
+		char msg[32];
+		snprintf(msg, sizeof(msg), "%.3f\r\n", present_tq);
+		CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+		break;
+
+    }
+
+
+
+    case CMD_GET_TORQUE_ENABLE_STATUS:
+    {
+    	while (*p && *p != ' ') { p++; }
+		if (!*p) { usb_err("ERR ARG\r\n"); break; }
+		p++;
+
+		int id = atoi(p);
+		if (id < 0 || id >= MAX_SERVOS) {
+			usb_err("ERR ID\r\n");
+			break;
+		}
+
+		float present_tq = getTorqueEnableStatus(servos[id]);
+		char msg[32];
+		snprintf(msg, sizeof(msg), "%.3f\r\n", present_tq);
+		CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+		break;
+
+    }
+
+
+    case CMD_SET_TORQUE_ENABLE_STATUS:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0) { usb_err("ERR ID\r\n"); break; }
+
+        /* skip space before value */
+        while (*p == ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+
+        int value = atoi(p);
+        if (value != 0 && value != 1) {
+            usb_err("ERR RANGE\r\n");
+            break;
+        }
+
+        setTorqueEnableStatus(value, servos[id]);
+        usb_ok();
+        break;
+    }
+
+
+    case CMD_GET_ID:
+    {
+        uint8_t id = scanID(servos[0]);   // scan using any initialized servo object
+
+        if (id == 0xFF)
+        {
+            usb_err("NO SERVO\r\n");
+        }
+        else
+        {
+            char msg[16];
+            snprintf(msg, sizeof(msg), "%u\r\n", id);
+            CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        }
+        break;
+    }
+    case CMD_GET_ID_AND_BAUD:
+    {
+        ServoScanResult res = scanIDAndBaud(servos[0]);
+
+        if (!res.found)
+        {
+            usb_err("NO SERVO\r\n");
+        }
+        else
+        {
+            char msg[48];
+            snprintf(msg, sizeof(msg),
+                     "ID=%u BAUD=%lu\r\n",
+                     res.id, res.baud);
+
+            CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        }
+        break;
+    }
+
+
 
     default:
         usb_err("ERR CMD\r\n");
@@ -353,9 +552,9 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
-  UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1E6);
-  servos[0] = AxelFlow_servo_init(0x08, &servo1_UART_Handle, false);
-  servos[1]= AxelFlow_servo_init(0x01 ,&servo1_UART_Handle, false);
+  UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 115200);
+  servos[0] = AxelFlow_servo_init(0x02, &servo1_UART_Handle, false);
+  servos[1]= AxelFlow_servo_init(0x02 ,&servo1_UART_Handle, false);
   Status_Packet set_status = setCCWLimit(300, servos[0]);
   print_status(set_status, 0);
 
@@ -363,12 +562,26 @@ int main(void)
   print_status(set_status, 0);
 
   HAL_Delay(10);
+  setMaxTorque(2,servos[0]);
+  HAL_Delay(10);
+  setRunningTorque(99, servos[0]);
+  HAL_Delay(10);
+  setTorqueEnableStatus(0,servos[0]);
+  HAL_Delay(10);
+
+  float torque =getMaxTorque(servos[0]);
+  float fm = getTorqueEnableStatus(servos[0]);
+  idunknown=scanID(servos[0]);
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+	  char msg[32];
+	        snprintf(msg, sizeof(msg), "%f\r\n", fm);
+	        //CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
 //	  status = setPosition(10, servo1);
 //	     print_status(status, 0);
 //	     HAL_Delay(1000);

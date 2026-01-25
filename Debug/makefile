@@ -56,6 +56,9 @@ default.size.stdout \
 OBJDUMP_LIST += \
 arm_firmware.list \
 
+OBJCOPY_HEX += \
+arm_firmware.hex \
+
 
 # All Target
 all: main-build
@@ -64,8 +67,8 @@ all: main-build
 main-build: arm_firmware.elf secondary-outputs
 
 # Tool invocations
-arm_firmware.elf arm_firmware.map: $(OBJS) $(USER_OBJS) /Users/kamal/STM32CubeIDE/workspace_1.18.0/arm_firmware/STM32F103C8TX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
-	arm-none-eabi-gcc -o "arm_firmware.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m3 -T"/Users/kamal/STM32CubeIDE/workspace_1.18.0/arm_firmware/STM32F103C8TX_FLASH.ld" --specs=nosys.specs -Wl,-Map="arm_firmware.map" -Wl,--gc-sections -static -u _printf_float --specs=nano.specs -mfloat-abi=soft -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
+arm_firmware.elf arm_firmware.map: $(OBJS) $(USER_OBJS) C:\RoboManipal\Codes\arm_firmware\STM32F103C8TX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-gcc -o "arm_firmware.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m3 -T"C:\RoboManipal\Codes\arm_firmware\STM32F103C8TX_FLASH.ld" --specs=nosys.specs -Wl,-Map="arm_firmware.map" -Wl,--gc-sections -static -u _printf_float --specs=nano.specs -mfloat-abi=soft -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
 	@echo 'Finished building target: $@'
 	@echo ' '
 
@@ -79,12 +82,17 @@ arm_firmware.list: $(EXECUTABLES) makefile objects.list $(OPTIONAL_TOOL_DEPS)
 	@echo 'Finished building: $@'
 	@echo ' '
 
+arm_firmware.hex: $(EXECUTABLES) makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-objcopy  -O ihex $(EXECUTABLES) "arm_firmware.hex"
+	@echo 'Finished building: $@'
+	@echo ' '
+
 # Other Targets
 clean:
-	-$(RM) arm_firmware.elf arm_firmware.list arm_firmware.map default.size.stdout
+	-$(RM) arm_firmware.elf arm_firmware.hex arm_firmware.list arm_firmware.map default.size.stdout
 	-@echo ' '
 
-secondary-outputs: $(SIZE_OUTPUT) $(OBJDUMP_LIST)
+secondary-outputs: $(SIZE_OUTPUT) $(OBJDUMP_LIST) $(OBJCOPY_HEX)
 
 fail-specified-linker-script-missing:
 	@echo 'Error: Cannot find the specified linker script. Check the linker settings in the build configuration.'
