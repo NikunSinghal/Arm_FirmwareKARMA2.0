@@ -30,7 +30,7 @@
 #include "usbd_cdc_if.h"
 /* USER CODE END Includes */
 
-#define MAX_SERVOS 2
+#define MAX_SERVOS 10
 
 
 /* Private typedef -----------------------------------------------------------*/
@@ -56,6 +56,8 @@ typedef enum {
     CMD_GET_SPEED_RPM,
 	CMD_GET_ID,
 	CMD_GET_ID_AND_BAUD,
+	CMD_CHANGE_BAUD,
+
 
 } usb_cmd_t;
 
@@ -167,6 +169,7 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
     if (!strcmp(cmd, "GET_SPEED_RPM")) return CMD_GET_SPEED_RPM;
     if (!strcmp(cmd, "GET_ID")) return CMD_GET_ID;
     if (!strcmp(cmd, "GET_ID_AND_BAUD")) return CMD_GET_ID_AND_BAUD;
+    if (!strcmp(cmd, "CHANGE_BAUD")) return CMD_CHANGE_BAUD;
 
 
     return CMD_UNKNOWN;
@@ -506,6 +509,30 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         break;
     }
 
+    case CMD_CHANGE_BAUD:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        /* parse servo index */
+        int idx = parse_id(&p);
+        if (idx < 0) { usb_err("ERR ID\r\n"); break; }
+
+        /* parse baud */
+        uint32_t baud = atoi(p);
+        if (baud == 0) {
+            usb_err("ERR BAUD\r\n");
+            break;
+        }
+
+        Status_Packet st = changeBaudRate(baud, servos[idx]);
+        print_status(st, 0);
+
+        usb_ok();
+        break;
+    }
 
 
     default:
@@ -552,26 +579,41 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
-  UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 115200);
-  servos[0] = AxelFlow_servo_init(0x02, &servo1_UART_Handle, false);
-  servos[1]= AxelFlow_servo_init(0x02 ,&servo1_UART_Handle, false);
-  Status_Packet set_status = setCCWLimit(300, servos[0]);
-  print_status(set_status, 0);
+  UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1000000);
+  servos[0] = AxelFlow_servo_init(0x00, &servo1_UART_Handle, false);
+  servos[1]= AxelFlow_servo_init(0x01 ,&servo1_UART_Handle, false);
+  servos[2]= AxelFlow_servo_init(0x02 ,&servo1_UART_Handle, false);
+  servos[3]= AxelFlow_servo_init(0x03 ,&servo1_UART_Handle, false);
+  servos[4]= AxelFlow_servo_init(0x04 ,&servo1_UART_Handle, false);
+  servos[5]= AxelFlow_servo_init(0x05 ,&servo1_UART_Handle, false);
+  servos[6]= AxelFlow_servo_init(0x06 ,&servo1_UART_Handle, false);
+  servos[7]= AxelFlow_servo_init(0x07 ,&servo1_UART_Handle, false);
+  servos[8]= AxelFlow_servo_init(0x08 ,&servo1_UART_Handle, false);
+  servos[9]= AxelFlow_servo_init(0x09 ,&servo1_UART_Handle, false);
+for(int i = 0; i<10; i++)
+{
+	Status_Packet set_status = setCCWLimit(300, servos[i]);
+	  print_status(set_status, 0);
 
-  set_status = setCWLimit(0, servos[0]);
-  print_status(set_status, 0);
+	  set_status = setCWLimit(0, servos[i]);
+	  print_status(set_status, 0);
+	  HAL_Delay(10);
+	    setMaxTorque(2,servos[i]);
+	    HAL_Delay(10);
+	    setRunningTorque(99, servos[i]);
+	    HAL_Delay(10);
+	    setTorqueEnableStatus(0,servos[i]);
+	    HAL_Delay(10);
 
-  HAL_Delay(10);
-  setMaxTorque(2,servos[0]);
-  HAL_Delay(10);
-  setRunningTorque(99, servos[0]);
-  HAL_Delay(10);
-  setTorqueEnableStatus(0,servos[0]);
-  HAL_Delay(10);
+        print_status(set_status, 0);
+
+}
+
+
 
   float torque =getMaxTorque(servos[0]);
   float fm = getTorqueEnableStatus(servos[0]);
-  idunknown=scanID(servos[0]);
+  //idunknown=scanID(servos[0]);
 
   /* USER CODE END 2 */
 
