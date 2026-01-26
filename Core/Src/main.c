@@ -57,7 +57,13 @@ typedef enum {
 	CMD_GET_ID,
 	CMD_GET_ID_AND_BAUD,
 	CMD_CHANGE_BAUD,
-
+	CMD_REBOOT,
+	CMD_RESET,
+	   CMD_GRIP,
+	   CMD_RELEASE,
+	   CMD_GET_SHUTDOWN_STATUS,
+	       CMD_SET_SHUTDOWN_STATUS
+	   // 👈 add after CMD_GRIP
 
 } usb_cmd_t;
 
@@ -170,6 +176,13 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
     if (!strcmp(cmd, "GET_ID")) return CMD_GET_ID;
     if (!strcmp(cmd, "GET_ID_AND_BAUD")) return CMD_GET_ID_AND_BAUD;
     if (!strcmp(cmd, "CHANGE_BAUD")) return CMD_CHANGE_BAUD;
+    if (!strcmp(cmd, "REBOOT")) return CMD_REBOOT;
+    if (!strcmp(cmd, "RESET")) return CMD_RESET;
+    if (!strcmp(cmd, "GRIP")) return CMD_GRIP;
+    if (!strcmp(cmd, "RELEASE")) return CMD_RELEASE;
+    if (!strcmp(cmd, "GET_SHUTDOWN")) return CMD_GET_SHUTDOWN_STATUS;
+    if (!strcmp(cmd, "SET_SHUTDOWN")) return CMD_SET_SHUTDOWN_STATUS;
+
 
 
     return CMD_UNKNOWN;
@@ -235,6 +248,76 @@ ServoScanResult scanIDAndBaud(Servo servo)
     servo.id = original_id;
     return result;
 }
+
+void gripObject(
+    Servo servo,
+    float startAngle,     // open angle (deg)
+    float maxAngle,       // max close angle (deg)
+    float stepAngle,      // small increment (deg)
+    float speed,          // slow speed (%)
+    float maxLoad         // stop load threshold
+)
+{
+    // Enable torque
+    setTorqueEnableStatus(1, servo);
+    HAL_Delay(5);
+
+    // Set slow speed
+    setSpeed(speed, servo);
+    HAL_Delay(5);
+
+    // Move to open position
+    setPosition(startAngle, servo);
+    HAL_Delay(300);
+
+    float angle = startAngle;
+
+    while (angle <= maxAngle)
+    {
+        angle += stepAngle;
+        setPosition(angle, servo);
+
+        HAL_Delay(20);   // allow load to update
+
+        float load = getPresentLoad(servo);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "LOAD: %.3f\r\n", load);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+
+        // Stop gripping when load limit reached
+        if (load >= maxLoad)
+        {
+            // Hold position at contact point
+            setPosition(angle, servo);
+            break;
+        }
+    }
+
+    // Optional: eliminate jitter while holding
+    setSpeed(0, servo);
+}
+void releaseObject(
+    Servo servo,
+    float openAngle,   // fully open angle
+    float speed        // release speed (%)
+)
+{
+    // Enable torque (needed to move)
+    setTorqueEnableStatus(1, servo);
+    HAL_Delay(10);
+
+    // Set release speed
+    setSpeed(speed, servo);
+    HAL_Delay(10);
+
+    // Move to open position
+    setPosition(openAngle, servo);
+    HAL_Delay(300);
+
+    // Optional: disable torque after release
+    setTorqueEnableStatus(0, servo);
+}
+
 
 
 
@@ -533,7 +616,132 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         usb_ok();
         break;
     }
+    case CMD_REBOOT:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) {
+            usb_err("ERR ARG\r\n");
+            break;
+        }
+        p++;
 
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+        reboot(servos[id]);
+        usb_ok();
+        break;
+    }
+    case CMD_RESET:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) {
+            usb_err("ERR ARG\r\n");
+            break;
+        }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        resetServo(servos[id]);
+        usb_ok();
+        break;
+    }
+
+    case CMD_GRIP:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        float startAngle = atof(p);
+        while (*p && *p != ' ') p++; if (*p) p++;
+
+        float maxAngle = atof(p);
+        while (*p && *p != ' ') p++; if (*p) p++;
+
+        float stepAngle = atof(p);
+        while (*p && *p != ' ') p++; if (*p) p++;
+
+        float speed = atof(p);
+        while (*p && *p != ' ') p++; if (*p) p++;
+
+        float maxLoad = atof(p);
+
+        gripObject(
+            servos[id],
+            startAngle,
+            maxAngle,
+            stepAngle,
+            speed,
+            maxLoad
+        );
+
+        usb_ok();
+        break;
+    }
+
+    case CMD_GET_SHUTDOWN_STATUS:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = atoi(p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        int status = getShutdownStatus(servos[id]);
+        if (status < 0) {
+            usb_err("ERR READ\r\n");
+            break;
+        }
+
+        char msg[32];
+        snprintf(msg, sizeof(msg), "0x%02X\r\n", status);
+        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        break;
+    }
+    case CMD_SET_SHUTDOWN_STATUS:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        uint8_t mask = (uint8_t)strtol(p, NULL, 0);  // supports hex (0x..) or decimal
+
+        Status_Packet st = setShutdownStatus(mask, servos[id]);
+        if (st.Error != 0) {
+            usb_err("ERR WRITE\r\n");
+            break;
+        }
+
+        usb_ok();
+        break;
+    }
 
     default:
         usb_err("ERR CMD\r\n");
@@ -598,11 +806,11 @@ for(int i = 0; i<10; i++)
 	  set_status = setCWLimit(0, servos[i]);
 	  print_status(set_status, 0);
 	  HAL_Delay(10);
-	    setMaxTorque(2,servos[i]);
+	    setMaxTorque(100,servos[i]);
 	    HAL_Delay(10);
-	    setRunningTorque(99, servos[i]);
+	    setRunningTorque(100, servos[i]);
 	    HAL_Delay(10);
-	    setTorqueEnableStatus(0,servos[i]);
+	    setTorqueEnableStatus(1,servos[i]);
 	    HAL_Delay(10);
 
         print_status(set_status, 0);

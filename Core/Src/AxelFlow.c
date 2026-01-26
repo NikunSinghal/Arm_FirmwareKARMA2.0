@@ -711,6 +711,17 @@ float getPunch(Servo servo)
 	else
 		return -1;
 }
+Status_Packet resetServo(Servo servo)
+{
+    uint8_t param_array[0] = {};   // no parameters for reset
+
+    packet.Packet_ID  = servo.id;
+    packet.Length     = 2;         // only instruction + checksum
+    packet.Instruction = COMMAND_RESET;  // 0x06
+    packet.Param      = param_array;
+
+    return AxelFlow_fire(&servo.huartx, packet);
+}
 
 #ifdef DEBUG_PRINT_STATUS
 void print_status(Status_Packet packet, bool just_Errors)

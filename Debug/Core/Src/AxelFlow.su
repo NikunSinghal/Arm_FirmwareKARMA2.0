@@ -54,4 +54,5 @@
 ../Core/Src/AxelFlow.c:674:9:getLockStatus	40	static
 ../Core/Src/AxelFlow.c:687:15:setPunch	24	static
 ../Core/Src/AxelFlow.c:698:7:getPunch	40	static
-../Core/Src/AxelFlow.c:716:6:print_status	296	static
+../Core/Src/AxelFlow.c:714:15:resetServo	16	static
+../Core/Src/AxelFlow.c:727:6:print_status	296	static
