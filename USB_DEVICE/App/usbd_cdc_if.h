@@ -52,7 +52,7 @@
 #define APP_RX_DATA_SIZE  1024
 #define APP_TX_DATA_SIZE  1024
 /* USER CODE BEGIN EXPORTED_DEFINES */
-
+#define USB_RX_BUFFER_SIZE 128
 /* USER CODE END EXPORTED_DEFINES */
 
 /**
@@ -94,7 +94,9 @@
 extern USBD_CDC_ItfTypeDef USBD_Interface_fops_FS;
 
 /* USER CODE BEGIN EXPORTED_VARIABLES */
-
+extern uint8_t usb_rx_buffer[USB_RX_BUFFER_SIZE];
+extern volatile uint32_t usb_rx_length;
+extern volatile uint8_t usb_rx_flag;
 /* USER CODE END EXPORTED_VARIABLES */
 
 /**

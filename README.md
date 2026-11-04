@@ -30,6 +30,24 @@ GET_TORQUE <id>
 GET_BAUD
 
 ```
+```
+
+GET_ID
+GET_ID_AND_BAUD
+CHANGE_ID <id> <new_id>
+CHANGE_ID <new_id>
+SET_ID <id> <new_id>
+SET_ID <new_id>
+
+```
+```
+
+GRIPPER <0/1>
+GRIPPER <id> <0/1>
+
+```
+* `0`: Open gripper to `GRIPPER_MAX_OPEN_ANGLE`.
+* `1`: Close gripper until present load crosses `GRIPPER_LOAD_THRESHOLD` (keep it 20 for now), then stops and maintains that position.
 
 ### Responses
 ```

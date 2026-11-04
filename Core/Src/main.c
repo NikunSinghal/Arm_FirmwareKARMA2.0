@@ -26,12 +26,10 @@
 #include "AxelFlow_Debug.h"
 #include "AxelFlow_Serial.h"
 #include "string.h"
+#include <math.h>
 #include "usbd_cdc.h"
 #include "usbd_cdc_if.h"
 /* USER CODE END Includes */
-
-#define MAX_SERVOS 10
-
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
@@ -57,12 +55,16 @@ typedef enum {
 	CMD_GET_ID,
 	CMD_GET_ID_AND_BAUD,
 	CMD_CHANGE_BAUD,
+	CMD_CHANGE_ID,
 	CMD_REBOOT,
 	CMD_RESET,
+	CMD_SET_POS_LOAD,
 	   CMD_GRIP,
+	   CMD_SET_GRIP,
 	   CMD_RELEASE,
 	   CMD_GET_SHUTDOWN_STATUS,
-	       CMD_SET_SHUTDOWN_STATUS
+	       CMD_SET_SHUTDOWN_STATUS,
+	   CMD_GRIPPER
 	   // 👈 add after CMD_GRIP
 
 } usb_cmd_t;
@@ -73,7 +75,20 @@ typedef enum {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define MAX_SERVOS 10
 
+/* ========================================================================== */
+/*                           GRIPPER CONFIGURATION                            */
+/*  Edit these defined parameters as per your mechanical arm requirements:    */
+/* ========================================================================== */
+#define GRIPPER_SERVO_ID            0       /* Default gripper servo index in servos[] (0 to MAX_SERVOS-1) */
+#define GRIPPER_MAX_OPEN_ANGLE      60.0f    /* Max opened angle in degrees (edit as per requirement)       */
+#define GRIPPER_MAX_CLOSE_ANGLE     110.0f  /* Max closed angle in degrees (edit as per requirement)       */
+#define GRIPPER_LOAD_THRESHOLD      10.0f   /* Load threshold percentage (keep it 20 for now)            */
+#define GRIPPER_STEP_ANGLE          1.0f    /* Step increment angle while closing (degrees)              */
+#define GRIPPER_STEP_DELAY_MS       1      /* Delay between steps in ms                                 */
+#define GRIPPER_SPEED               90.0f   /* Gripper movement speed (%)                                */
+/* ========================================================================== */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -82,6 +97,8 @@ typedef enum {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+TIM_HandleTypeDef htim3;
+
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
@@ -89,9 +106,6 @@ Status_Packet status;
 
 char message[1024];
 char mess[100];
-extern uint8_t usb_rx_buffer[128];
-extern uint32_t usb_rx_length;
-extern uint8_t usb_rx_flag;
 
 int idunknown;
 
@@ -111,6 +125,7 @@ Servo servos[MAX_SERVOS];// for multiple servos on same line
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -176,12 +191,32 @@ usb_cmd_t parse_usb_command(uint8_t *data, uint32_t len)
     if (!strcmp(cmd, "GET_ID")) return CMD_GET_ID;
     if (!strcmp(cmd, "GET_ID_AND_BAUD")) return CMD_GET_ID_AND_BAUD;
     if (!strcmp(cmd, "CHANGE_BAUD")) return CMD_CHANGE_BAUD;
+    if (!strcmp(cmd, "CHANGE_ID")) return CMD_CHANGE_ID;
+    if (!strcmp(cmd, "SET_ID")) return CMD_CHANGE_ID;
+    if (!strcmp(cmd, "CHANGE_SERVO_ID")) return CMD_CHANGE_ID;
+    if (!strcmp(cmd, "SET_SERVO_ID")) return CMD_CHANGE_ID;
     if (!strcmp(cmd, "REBOOT")) return CMD_REBOOT;
     if (!strcmp(cmd, "RESET")) return CMD_RESET;
     if (!strcmp(cmd, "GRIP")) return CMD_GRIP;
+    if (!strcmp(cmd, "SET_GRIP")) return CMD_SET_GRIP;
     if (!strcmp(cmd, "RELEASE")) return CMD_RELEASE;
     if (!strcmp(cmd, "GET_SHUTDOWN")) return CMD_GET_SHUTDOWN_STATUS;
     if (!strcmp(cmd, "SET_SHUTDOWN")) return CMD_SET_SHUTDOWN_STATUS;
+    if (!strcmp(cmd, "SET_POS_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "POS_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "LOAD_MODE")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "MODE_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "MONITOR_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SET_POS_MONITOR")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SET_POS_AND_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SET_POS_GET_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "CONTINUOUS_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SET_POS_CONT_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SHOW_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "SET_LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "LOAD")) return CMD_SET_POS_LOAD;
+    if (!strcmp(cmd, "GRIPPER")) return CMD_GRIPPER;
+    if (!strcmp(cmd, "SET_GRIPPER")) return CMD_GRIPPER;
 
 
 
@@ -321,6 +356,142 @@ void releaseObject(
 
 
 
+void controlGripper(Servo servo, uint8_t state)
+{
+    // Enable torque so servo can move and maintain position
+    setTorqueEnableStatus(1, servo);
+    HAL_Delay(5);
+
+    if (state == 0)
+    {
+        // ------------------------------------------------------------------
+        // OPEN COMMAND (0): Move to max opened angle and maintain position
+        // ------------------------------------------------------------------
+        setSpeed(GRIPPER_SPEED, servo);
+        HAL_Delay(5);
+
+        setPosition(GRIPPER_MAX_OPEN_ANGLE, servo);
+        HAL_Delay(300);
+
+        // Maintain open position with torque enabled
+        setPosition(GRIPPER_MAX_OPEN_ANGLE, servo);
+    }
+    else
+    {
+        // ------------------------------------------------------------------
+        // CLOSE COMMAND (1): Close until load reaches threshold, then stop and hold
+        // ------------------------------------------------------------------
+        setSpeed(GRIPPER_SPEED, servo);
+        HAL_Delay(5);
+
+        float openAngle  = GRIPPER_MAX_OPEN_ANGLE;
+        float closeAngle = GRIPPER_MAX_CLOSE_ANGLE;
+        float stepSize   = fabsf(GRIPPER_STEP_ANGLE);
+        if (stepSize < 0.1f) {
+            stepSize = 1.0f;
+        }
+
+        // Determine closing direction (1: increasing angle, -1: decreasing angle)
+        int dir = (closeAngle >= openAngle) ? 1 : -1;
+
+        // Determine starting angle: use current position if within range, else openAngle
+        float currentAngle = getPositionAngle(servo);
+        if (currentAngle < 0.0f || currentAngle > 300.0f)
+        {
+            currentAngle = openAngle;
+        }
+        else
+        {
+            if (dir == 1)
+            {
+                if (currentAngle < openAngle || currentAngle > closeAngle)
+                    currentAngle = openAngle;
+            }
+            else
+            {
+                if (currentAngle > openAngle || currentAngle < closeAngle)
+                    currentAngle = openAngle;
+            }
+        }
+        int count=0;
+        int val=0;
+        int old;
+        while (1)
+        {
+            // Advance towards close angle
+            if (dir == 1)
+            {
+                currentAngle += stepSize;
+                if (currentAngle > closeAngle) currentAngle = closeAngle;
+            }
+            else
+            {
+                currentAngle -= stepSize;
+                if (currentAngle < closeAngle) currentAngle = closeAngle;
+            }
+
+            setPosition(currentAngle, servo);
+            HAL_Delay(GRIPPER_STEP_DELAY_MS);
+
+            // Read present load and check threshold
+            float load = getPresentLoad(servo);
+            float absLoad = fabsf(load);
+            // Stop and maintain position if load crossed threshold (keep it 20 for now)
+            if (absLoad >= GRIPPER_LOAD_THRESHOLD)
+            {
+            	old=absLoad;
+            	if (old==absLoad){
+            		count++;
+            	}
+            	if (count>2){
+                setPosition(currentAngle, servo);
+                break;
+            	}
+            }
+
+            // Check if max closed angle has been reached
+            if ((dir == 1 && currentAngle >= closeAngle) ||
+                (dir == -1 && currentAngle <= closeAngle))
+            {
+                setPosition(currentAngle, servo);
+                break;
+            }
+        }
+
+        // Maintain position at contact point
+        setPosition(currentAngle, servo);
+        setSpeed(0, servo);
+    }
+}
+
+void showPresentLoadAtPosition(
+    Servo servo,
+    float angle
+)
+{
+    // Enable torque
+    setTorqueEnableStatus(1, servo);
+    HAL_Delay(5);
+
+    // Move to target position
+    setPosition(angle, servo);
+    HAL_Delay(20);
+
+    // Continuously show present load until next command arrives
+    while (!usb_rx_flag)
+    {
+        float load = getPresentLoad(servo);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "LOAD: %.3f\r\n", load);
+        uint8_t retry = 0;
+        while (CDC_Transmit_FS((uint8_t *)msg, strlen(msg)) == USBD_BUSY && retry++ < 10)
+        {
+            HAL_Delay(1);
+        }
+        HAL_Delay(50);
+    }
+}
+
 Status_Packet setSpeedinRPM(float rpm, Servo servo);
 
 void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
@@ -373,7 +544,7 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
             usb_err("ERR RANGE\r\n");
             break;
         }
-
+        setSpeed(10, servos[id]);
         setPosition(angle, servos[id]);
         usb_ok();
         break;
@@ -616,6 +787,77 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         usb_ok();
         break;
     }
+    case CMD_CHANGE_ID:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+        while (*p == ' ') { p++; }
+        if (!*p || *p == '\r' || *p == '\n') { usb_err("ERR ARG\r\n"); break; }
+
+        int arg1 = atoi(p);
+        while (*p && *p != ' ' && *p != '\r' && *p != '\n') { p++; }
+        while (*p == ' ') { p++; }
+
+        int current_id = -1;
+        int new_id = -1;
+
+        if (!*p || *p == '\r' || *p == '\n')
+        {
+            // Single argument provided: CHANGE_ID <new_id>
+            new_id = arg1;
+            if (ping(servos[0])) {
+                current_id = servos[0].id;
+            } else {
+                current_id = scanID(servos[0]);
+            }
+            if (current_id == 0xFF || current_id < 0) {
+                usb_err("NO SERVO\r\n");
+                break;
+            }
+        }
+        else
+        {
+            // Two arguments provided: CHANGE_ID <current_id> <new_id>
+            current_id = arg1;
+            new_id = atoi(p);
+        }
+
+        if (current_id < ID_MIN || current_id > ID_MAX || current_id == BROADCAST_ID) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        if (new_id < ID_MIN || new_id > ID_MAX || new_id == BROADCAST_ID) {
+            usb_err("ERR RANGE\r\n");
+            break;
+        }
+
+        Servo target_servo = servos[0];
+        for (int i = 0; i < MAX_SERVOS; i++) {
+            if (servos[i].id == (uint8_t)current_id) {
+                target_servo = servos[i];
+                break;
+            }
+        }
+        target_servo.id = (uint8_t)current_id;
+
+        Status_Packet st = changeServoID((uint8_t)new_id, target_servo);
+        print_status(st, 0);
+
+        for (int i = 0; i < MAX_SERVOS; i++) {
+            if (servos[i].id == (uint8_t)current_id) {
+                servos[i].id = (uint8_t)new_id;
+            }
+        }
+        if (new_id < MAX_SERVOS) {
+            servos[new_id].id = (uint8_t)new_id;
+        }
+
+        usb_ok();
+        break;
+    }
     case CMD_REBOOT:
     {
         /* skip command */
@@ -669,8 +911,39 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
             break;
         }
 
-        float startAngle = atof(p);
-        while (*p && *p != ' ') p++; if (*p) p++;
+        while (*p == ' ') { p++; }
+        if (!*p || *p == '\r' || *p == '\n') {
+            // Only 1 argument provided: GRIP <state (0 or 1)>
+            int state = id;
+            if (state != 0 && state != 1) {
+                usb_err("ERR ARG\r\n");
+                break;
+            }
+            controlGripper(servos[GRIPPER_SERVO_ID], (uint8_t)state);
+            usb_ok();
+            break;
+        }
+
+        char *p_check = p;
+        float arg2 = atof(p_check);
+        while (*p_check && *p_check != ' ' && *p_check != '\r' && *p_check != '\n') p_check++;
+        while (*p_check == ' ') p_check++;
+
+        if (!*p_check || *p_check == '\r' || *p_check == '\n')
+        {
+            // 2 arguments provided: GRIP <id> <state (0 or 1)>
+            int state = (int)arg2;
+            if (state != 0 && state != 1) {
+                usb_err("ERR ARG\r\n");
+                break;
+            }
+            controlGripper(servos[id], (uint8_t)state);
+            usb_ok();
+            break;
+        }
+
+        float startAngle = arg2;
+        p = p_check;
 
         float maxAngle = atof(p);
         while (*p && *p != ' ') p++; if (*p) p++;
@@ -719,6 +992,25 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
         break;
     }
+    case CMD_SET_GRIP:
+        {
+            /* skip command */
+            while (*p && *p != ' ') { p++; }
+            if (!*p) { usb_err("ERR ARG\r\n"); break; }
+            p++;
+            int id = parse_id(&p);
+            if (id < 0) { usb_err("ERR ID\r\n"); break; }
+
+            int angle = atoi(p);
+            if (angle < 0 || angle > 999) {
+                usb_err("ERR RANGE\r\n");
+                break;
+            }
+            __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, angle);
+
+            usb_ok();
+            break;
+        }
     case CMD_SET_SHUTDOWN_STATUS:
     {
         while (*p && *p != ' ') { p++; }
@@ -739,6 +1031,102 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
             break;
         }
 
+        usb_ok();
+        break;
+    }
+
+    case CMD_SET_POS_LOAD:
+    {
+        /* skip command */
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+
+        int id = parse_id(&p);
+        if (id < 0 || id >= MAX_SERVOS) {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        while (*p == ' ') { p++; }
+        if (!*p || *p == '\r' || *p == '\n') {
+            usb_err("ERR ARG\r\n");
+            break;
+        }
+
+        float angle = atof(p);
+        if (angle < 0.0f || angle > 300.0f) {
+            usb_err("ERR RANGE\r\n");
+            break;
+        }
+
+        showPresentLoadAtPosition(servos[id], angle);
+        break;
+    }
+
+    case CMD_GRIPPER:
+    {
+        while (*p && *p != ' ') { p++; }
+        if (!*p) { usb_err("ERR ARG\r\n"); break; }
+        p++;
+        while (*p == ' ') { p++; }
+        if (!*p || *p == '\r' || *p == '\n') { usb_err("ERR ARG\r\n"); break; }
+
+        int arg1 = atoi(p);
+        while (*p && *p != ' ' && *p != '\r' && *p != '\n') { p++; }
+        while (*p == ' ') { p++; }
+
+        int id = GRIPPER_SERVO_ID;
+        int state = -1;
+
+        if (!*p || *p == '\r' || *p == '\n')
+        {
+            // Single argument: GRIPPER <state (0 or 1)>
+            state = arg1;
+        }
+        else
+        {
+            // Two arguments: GRIPPER <id> <state (0 or 1)>
+            id = arg1;
+            state = atoi(p);
+        }
+
+        if (id < 0 || id >= MAX_SERVOS)
+        {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+
+        if (state != 0 && state != 1)
+        {
+            usb_err("ERR ARG\r\n");
+            break;
+        }
+
+        controlGripper(servos[id], (uint8_t)state);
+        usb_ok();
+        break;
+    }
+
+    case CMD_RELEASE:
+    {
+        while (*p && *p != ' ') { p++; }
+        int id = GRIPPER_SERVO_ID;
+        if (*p)
+        {
+            p++;
+            while (*p == ' ') { p++; }
+            if (*p && *p != '\r' && *p != '\n')
+            {
+                id = atoi(p);
+            }
+        }
+        if (id < 0 || id >= MAX_SERVOS)
+        {
+            usb_err("ERR ID\r\n");
+            break;
+        }
+        controlGripper(servos[id], 0);
         usb_ok();
         break;
     }
@@ -786,6 +1174,7 @@ int main(void)
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   MX_USB_DEVICE_Init();
+  MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
   UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1000000);
   servos[0] = AxelFlow_servo_init(0x00, &servo1_UART_Handle, false);
@@ -914,6 +1303,55 @@ void SystemClock_Config(void)
   /** Enables the Clock Security System
   */
   HAL_RCC_EnableCSS();
+}
+
+/**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 959;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 999;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_PWM_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+  HAL_TIM_MspPostInit(&htim3);
+
 }
 
 /**
