@@ -1,0 +1,3 @@
+../Core/Src/AxelFlow_Debug.c:9:6:AxelFlow_debug_init	0	static
+../Core/Src/AxelFlow_Debug.c:15:19:AxelFlow_debug_print	8	static
+../Core/Src/AxelFlow_Debug.c:23:19:AxelFlow_debug_println	208	static
