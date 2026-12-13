@@ -6,8 +6,8 @@
 #define HEADER                          0xFF
 
 #define STATUS_PACKET_TIMEOUT           50      // in millis()
-#define STATUS_FRAME_BUFFER             10
-#define INSTRUCTION_FRAME_BUFFER        15
+#define STATUS_FRAME_BUFFER             16
+#define INSTRUCTION_FRAME_BUFFER        16
 
 typedef struct
 {

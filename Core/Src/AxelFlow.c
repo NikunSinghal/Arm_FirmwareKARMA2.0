@@ -80,14 +80,15 @@ static Status_Packet write_with_retry(Servo servo, uint8_t *param_array, uint8_t
 
 static Status_Packet read_register_with_retry(Servo servo, uint8_t reg_addr, uint8_t byte_count, uint8_t min_params)
 {
-	uint8_t param_array[2] = {reg_addr, byte_count};
+	uint8_t read_len = (byte_count > 0) ? byte_count : 1;
+	uint8_t param_array[2] = {reg_addr, read_len};
 	Status_Packet status = {0};
 	status.Error = 0xFF;
 
 	for (uint8_t attempt = 0; attempt < 3; attempt++)
 	{
 		packet.Packet_ID = servo.id;
-		packet.Length = (uint8_t)((byte_count > 0 ? 2 : 1) + 2);
+		packet.Length = 4;
 		packet.Instruction = COMMAND_READ_DATA;
 		packet.Param = param_array;
 		status = AxelFlow_fire(&servo.huartx, packet);
@@ -198,16 +199,17 @@ Status_Packet setSpeedinRPM(float rpm, Servo servo)
 
 	if (servo.jointMode)
 	{
-		data = (rpm < 114) ? degreesToData(rpm * 2.632) : 0; // 1023 / (114*3.41)
+		data = (rpm < 114) ? degreesToData(rpm * 2.632) : degreesToData(0); // 1023 / (114*3.41)
 	}
 	else
 	{
-		data = NULL;
+		data = degreesToData(0);
 	}
 	uint8_t param_array[3] = {RAM_GOAL_SPEED_L, data[0], data[1]};
 	packet.Packet_ID = servo.id;
 	packet.Length = sizeof(param_array) + 2;
 	packet.Instruction = COMMAND_WRITE_DATA;
+	packet.Param = param_array;
 	return AxelFlow_fire(&servo.huartx, packet);
 }
 
@@ -217,6 +219,7 @@ Status_Packet controlLED(bool state, Servo servo)
 	packet.Packet_ID = servo.id;
 	packet.Length = sizeof(param_array) + 2;
 	packet.Instruction = COMMAND_WRITE_DATA;
+	packet.Param = param_array;
 	return AxelFlow_fire(&servo.huartx, packet);
 }
 uint8_t getLEDStatus(Servo servo)
@@ -418,18 +421,21 @@ uint8_t scanID(Servo servo)
 
 uint32_t scanBaudRate(Servo servo)
 {
-	uint32_t baudRates[9] = {9600, 19200, 57600, 115200, 200000, 250000,
-							 400000, 500000, 1000000};
+	const uint32_t baudRates[9] = {
+		1000000, 57600, 115200, 500000,
+		400000, 250000, 200000, 19200, 9600
+	};
+	USART_TypeDef *uart_inst = (servo.huartx.Instance != NULL) ? servo.huartx.Instance : USART1;
+	uint32_t original_baud = (servo.huartx.Init.BaudRate != 0U) ? servo.huartx.Init.BaudRate : 1000000U;
+
 	for (uint8_t baudID = 0; baudID < 9; baudID++)
 	{
-
-		UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1,
-																   getBaudRate(baudRates[baudID]));
-		servo.huartx = servo1_UART_Handle;
+		servo.huartx = AxelFlow_UART_Init(uart_inst, baudRates[baudID]);
 		HAL_Delay(2);
 		if (ping(servo))
 			return baudRates[baudID];
 	}
+	(void)AxelFlow_UART_Init(uart_inst, original_baud);
 	return 0;
 }
 uint16_t getResponseDelayTime(Servo servo)

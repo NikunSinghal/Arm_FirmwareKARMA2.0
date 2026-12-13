@@ -13,7 +13,7 @@ uint8_t info_array[INSTRUCTION_FRAME_BUFFER];
 UART_HandleTypeDef AxelFlow_UART_Init(USART_TypeDef *UART_ID,
 		uint32_t baud_rate)
 {
-	UART_HandleTypeDef huartx;
+	UART_HandleTypeDef huartx = {0};
 	huartx.Instance = UART_ID;
 	huartx.Init.BaudRate = baud_rate;
 	huartx.Init.WordLength = UART_WORDLENGTH_8B;
@@ -96,13 +96,59 @@ Status_Packet AxelFlow_fire(UART_HandleTypeDef *huart, Instruction_Packet ip)
 	huartx.RxState = HAL_UART_STATE_READY;
 
 	__HAL_UART_DISABLE_IT(&huartx, UART_IT_RXNE);
-	MODIFY_REG(huartx.Instance->CR1, USART_CR1_RE, USART_CR1_TE);
-	err1 = HAL_UART_Transmit(&huartx, info_array, ip.Length + 4, HAL_MAX_DELAY);
-	__disable_irq();
+	SET_BIT(huartx.Instance->CR1, USART_CR1_TE | USART_CR1_RE);
 	(void)huartx.Instance->SR;
 	(void)huartx.Instance->DR;
-	MODIFY_REG(huartx.Instance->CR1, USART_CR1_TE, USART_CR1_RE);
-	__enable_irq();
+
+	uint8_t tx_len = (uint8_t)(ip.Length + 4U);
+	uint32_t tx_start = HAL_GetTick();
+	err1 = HAL_OK;
+	for (uint8_t i = 0; i < tx_len; i++)
+	{
+		while (!__HAL_UART_GET_FLAG(&huartx, UART_FLAG_TXE))
+		{
+			if (__HAL_UART_GET_FLAG(&huartx, UART_FLAG_RXNE))
+			{
+				(void)huartx.Instance->DR;
+			}
+			if ((HAL_GetTick() - tx_start) >= 50U)
+			{
+				err1 = HAL_TIMEOUT;
+				break;
+			}
+		}
+		if (err1 != HAL_OK)
+		{
+			break;
+		}
+		huartx.Instance->DR = info_array[i];
+	}
+	if (err1 == HAL_OK)
+	{
+		while (!__HAL_UART_GET_FLAG(&huartx, UART_FLAG_TC))
+		{
+			if (__HAL_UART_GET_FLAG(&huartx, UART_FLAG_RXNE))
+			{
+				(void)huartx.Instance->DR;
+			}
+			if ((HAL_GetTick() - tx_start) >= 50U)
+			{
+				err1 = HAL_TIMEOUT;
+				break;
+			}
+		}
+	}
+	(void)huartx.Instance->SR;
+	if (__HAL_UART_GET_FLAG(&huartx, UART_FLAG_RXNE))
+	{
+		(void)huartx.Instance->DR;
+	}
+	if (err1 != HAL_OK)
+	{
+		Status_Packet empty = {0};
+		empty.Error = 0xFF;
+		return empty;
+	}
 
 	uint32_t tickstart = HAL_GetTick();
 	uint8_t rx_count = 0;
@@ -139,7 +185,7 @@ Status_Packet AxelFlow_fire(UART_HandleTypeDef *huart, Instruction_Packet ip)
 	for (uint8_t i = 0; i < STATUS_FRAME_BUFFER - 3; i++)
 	{
 		if (Status_array[i] == 0xFF && Status_array[i + 1] == 0xFF
-				&& Status_array[i + 2] != 0xFF)
+				&& Status_array[i + 2] != 0xFF && Status_array[i + 3] >= 2)
 		{
 			Start_Index = i;
 			found_header = 1;

@@ -1,0 +1,4 @@
+../Core/Src/can_bridge.c:28:6:CAN_Bridge_Init	4
+../Core/Src/can_bridge.c:74:6:CAN_Bridge_Send	9
+../Core/Src/can_bridge.c:128:9:CAN_Bridge_ReadLine	5
+../Core/Src/can_bridge.c:156:6:HAL_CAN_RxFifo0MsgPendingCallback	12

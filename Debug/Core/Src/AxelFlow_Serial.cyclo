@@ -2,4 +2,4 @@
 ../Core/Src/AxelFlow_Serial.c:31:9:getChecksum	3
 ../Core/Src/AxelFlow_Serial.c:42:6:struct_to_arr	5
 ../Core/Src/AxelFlow_Serial.c:61:15:arr_to_struct	5
-../Core/Src/AxelFlow_Serial.c:84:15:AxelFlow_fire	18
+../Core/Src/AxelFlow_Serial.c:84:15:AxelFlow_fire	31

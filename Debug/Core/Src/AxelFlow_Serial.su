@@ -1,5 +1,5 @@
-../Core/Src/AxelFlow_Serial.c:13:20:AxelFlow_UART_Init	80	static
+../Core/Src/AxelFlow_Serial.c:13:20:AxelFlow_UART_Init	88	static
 ../Core/Src/AxelFlow_Serial.c:31:9:getChecksum	24	static
 ../Core/Src/AxelFlow_Serial.c:42:6:struct_to_arr	32	static
 ../Core/Src/AxelFlow_Serial.c:61:15:arr_to_struct	28	static
-../Core/Src/AxelFlow_Serial.c:84:15:AxelFlow_fire	160	static,ignoring_inline_asm
+../Core/Src/AxelFlow_Serial.c:84:15:AxelFlow_fire	168	static

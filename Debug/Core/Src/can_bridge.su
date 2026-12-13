@@ -1,0 +1,4 @@
+../Core/Src/can_bridge.c:28:6:CAN_Bridge_Init	48	static
+../Core/Src/can_bridge.c:74:6:CAN_Bridge_Send	72	static
+../Core/Src/can_bridge.c:128:9:CAN_Bridge_ReadLine	24	static,ignoring_inline_asm
+../Core/Src/can_bridge.c:156:6:HAL_CAN_RxFifo0MsgPendingCallback	72	static

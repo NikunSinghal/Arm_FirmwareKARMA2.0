@@ -18,17 +18,20 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "can_bridge.h"
 #include "AxelFlow.h"
 #include "AxelFlow_Debug.h"
 #include "AxelFlow_Serial.h"
 #include "string.h"
 #include <math.h>
+#if !USE_CAN_TRANSPORT
+#include "usb_device.h"
 #include "usbd_cdc.h"
 #include "usbd_cdc_if.h"
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -98,6 +101,10 @@ typedef enum {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+#if USE_CAN_TRANSPORT
+CAN_HandleTypeDef hcan;
+#endif
+
 TIM_HandleTypeDef htim3;
 
 UART_HandleTypeDef huart1;
@@ -113,6 +120,10 @@ int idunknown;
 
 Servo servos[MAX_SERVOS];// for multiple servos on same line
 
+static volatile uint8_t load_monitor_active = 0U;
+static Servo load_monitor_servo;
+static uint32_t load_monitor_last_tick = 0U;
+
 
 
 
@@ -127,6 +138,9 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_TIM3_Init(void);
+#if USE_CAN_TRANSPORT
+static void MX_CAN_Init(void);
+#endif
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -137,11 +151,15 @@ static void MX_TIM3_Init(void);
 
 
 static inline void usb_send(const char *msg) {
+#if USE_CAN_TRANSPORT
+    CAN_Bridge_Send(msg);
+#else
     uint8_t retry = 0;
     uint16_t len = (uint16_t)strlen(msg);
     while (CDC_Transmit_FS((uint8_t *)msg, len) == USBD_BUSY && retry++ < 10) {
         HAL_Delay(1);
     }
+#endif
 }
 
 static inline void usb_ok(void) {
@@ -253,6 +271,21 @@ typedef struct
 } ServoScanResult;
 
 
+static const uint32_t k_dynamixel_bauds[] = {
+    1000000, 57600, 115200, 500000,
+    400000, 250000, 200000, 19200, 9600
+};
+
+static void sync_servos_uart_baud(Servo *servo_list, uint32_t baud)
+{
+    UART_HandleTypeDef updated = AxelFlow_UART_Init(USART1, baud);
+    huart1 = updated;
+    for (int i = 0; i < MAX_SERVOS; i++) {
+        servo_list[i].huartx = updated;
+    }
+    HAL_Delay(3);
+}
+
 ServoScanResult scanIDAndBaud(Servo servo)
 {
     ServoScanResult result = {
@@ -262,40 +295,51 @@ ServoScanResult scanIDAndBaud(Servo servo)
     };
 
     uint8_t original_id = servo.id;
+    uint32_t original_baud = (servo.huartx.Init.BaudRate != 0U) ? servo.huartx.Init.BaudRate : 1000000U;
+    USART_TypeDef *uart_inst = (servo.huartx.Instance != NULL) ? servo.huartx.Instance : USART1;
 
-    uint32_t baudRates[] = {
-        9600, 19200, 57600, 115200,
-        200000, 250000, 400000, 500000, 1000000
-    };
-
-    UART_HandleTypeDef *huart = &servo.huartx;   // ✅ FIX HERE
-
-    for (uint8_t b = 0; b < sizeof(baudRates)/sizeof(baudRates[0]); b++)
+    /* Fast pass: check common servo indices (0..MAX_SERVOS-1) across all standard bauds */
+    for (uint8_t b = 0; b < sizeof(k_dynamixel_bauds) / sizeof(k_dynamixel_bauds[0]); b++)
     {
-        /* reconfigure SAME UART handle in-place */
-        HAL_UART_DeInit(huart);
-        huart->Init.BaudRate = baudRates[b];
-        HAL_HalfDuplex_Init(huart);
+        servo.huartx = AxelFlow_UART_Init(uart_inst, k_dynamixel_bauds[b]);
         HAL_Delay(3);
 
-        for (uint8_t id = ID_MIN; id <= ID_MAX; id++)
+        for (uint8_t id = 0; id < MAX_SERVOS; id++)
         {
             servo.id = id;
-
             if (ping(servo))
             {
                 servo.id = original_id;
-
                 result.id = id;
-                result.baud = baudRates[b];
+                result.baud = k_dynamixel_bauds[b];
                 result.found = 1;
                 return result;
             }
-
-            HAL_Delay(2);
         }
     }
 
+    /* Extended pass: check IDs 10..ID_MAX at the three most common Dynamixel bauds */
+    const uint32_t ext_bauds[] = { 1000000, 57600, 115200 };
+    for (uint8_t b = 0; b < sizeof(ext_bauds) / sizeof(ext_bauds[0]); b++)
+    {
+        servo.huartx = AxelFlow_UART_Init(uart_inst, ext_bauds[b]);
+        HAL_Delay(3);
+
+        for (uint8_t id = MAX_SERVOS; id <= ID_MAX; id++)
+        {
+            servo.id = id;
+            if (ping(servo))
+            {
+                servo.id = original_id;
+                result.id = id;
+                result.baud = ext_bauds[b];
+                result.found = 1;
+                return result;
+            }
+        }
+    }
+
+    (void)AxelFlow_UART_Init(uart_inst, original_baud);
     servo.id = original_id;
     return result;
 }
@@ -333,7 +377,7 @@ void gripObject(
         float load = getPresentLoad(servo);
         char msg[32];
         snprintf(msg, sizeof(msg), "LOAD: %.3f\r\n", load);
-        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        usb_send(msg);
 
         // Stop gripping when load limit reached
         if (load >= maxLoad)
@@ -493,19 +537,10 @@ void showPresentLoadAtPosition(
     setPosition(angle, servo);
     HAL_Delay(20);
 
-    // Continuously show present load until next command arrives
-    while (!usb_rx_flag)
-    {
-        float load = getPresentLoad(servo);
-        char msg[32];
-        snprintf(msg, sizeof(msg), "LOAD: %.3f\r\n", load);
-        uint8_t retry = 0;
-        while (CDC_Transmit_FS((uint8_t *)msg, strlen(msg)) == USBD_BUSY && retry++ < 10)
-        {
-            HAL_Delay(1);
-        }
-        HAL_Delay(50);
-    }
+    // Start non-blocking 50 ms load reporting in main loop until next command arrives
+    load_monitor_servo = servo;
+    load_monitor_last_tick = HAL_GetTick() - 50U;
+    load_monitor_active = 1U;
 }
 
 Status_Packet setSpeedinRPM(float rpm, Servo servo);
@@ -580,7 +615,7 @@ static void full_reset_servo_with_id(int current_id, int new_id, Servo *servos)
     }
 
     if (!found) {
-        set_servo_uart_baud(&target_servo.huartx, 1000000);
+        sync_servos_uart_baud(servos, 1000000);
         usb_err("NO SERVO\r\n");
         return;
     }
@@ -616,10 +651,12 @@ static void full_reset_servo_with_id(int current_id, int new_id, Servo *servos)
     }
 
     if (!reset_ready) {
-        set_servo_uart_baud(&reset_target.huartx, 1000000);
+        sync_servos_uart_baud(servos, 1000000);
         usb_err("ERR RESET\r\n");
         return;
     }
+
+    sync_servos_uart_baud(servos, reset_target.huartx.Init.BaudRate);
 
     bool write_ok = false;
     Servo verify_servo = reset_target;
@@ -656,25 +693,74 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
     {
     case CMD_PING:
     {
-        /* skip command */
-        while (*p && *p != ' ') { p++; }
+        while (*p && *p != ' ' && *p != '\r' && *p != '\n') { p++; }
 
-        if (!*p) {
-            usb_err("ERR ARG\r\n");
+        int id = -1;
+        bool has_arg = parse_int_token(&p, &id);
+
+        if (!has_arg) {
+            /* No ID specified (per README): find first responding servo across 0..MAX_SERVOS-1 */
+            uint32_t orig_baud = (servos[0].huartx.Init.BaudRate != 0U) ? servos[0].huartx.Init.BaudRate : 1000000U;
+            int found_id = -1;
+
+            for (int idx = 0; idx < MAX_SERVOS && found_id < 0; idx++) {
+                if (ping(servos[idx])) {
+                    found_id = idx;
+                }
+            }
+            if (found_id < 0) {
+                for (uint8_t b = 0; b < sizeof(k_dynamixel_bauds) / sizeof(k_dynamixel_bauds[0]) && found_id < 0; b++) {
+                    if (k_dynamixel_bauds[b] == orig_baud) {
+                        continue;
+                    }
+                    sync_servos_uart_baud(servos, k_dynamixel_bauds[b]);
+                    for (int idx = 0; idx < MAX_SERVOS && found_id < 0; idx++) {
+                        if (ping(servos[idx])) {
+                            found_id = idx;
+                        }
+                    }
+                }
+            }
+
+            if (found_id >= 0) {
+                char msg[24];
+                snprintf(msg, sizeof(msg), "OK ID=%d\r\n", found_id);
+                usb_send(msg);
+            } else {
+                sync_servos_uart_baud(servos, orig_baud);
+                usb_err("PING ERR\r\n");
+            }
             break;
         }
-        p++;
 
-        int id = parse_id(&p);
-        if (id < 0 || id >= MAX_SERVOS) {
+        if (id < ID_MIN || id > ID_MAX || id == BROADCAST_ID) {
             usb_err("ERR ID\r\n");
             break;
         }
 
+        Servo target = (id < MAX_SERVOS) ? servos[id] : servos[0];
+        target.id = (uint8_t)id;
+
         bool alive = false;
         for (uint8_t attempt = 0; attempt < 3 && !alive; attempt++) {
-            alive = ping(servos[id]);
+            alive = ping(target);
         }
+
+        if (!alive) {
+            uint32_t orig_baud = (target.huartx.Init.BaudRate != 0U) ? target.huartx.Init.BaudRate : 1000000U;
+            for (uint8_t b = 0; b < sizeof(k_dynamixel_bauds) / sizeof(k_dynamixel_bauds[0]) && !alive; b++) {
+                if (k_dynamixel_bauds[b] == orig_baud) {
+                    continue;
+                }
+                sync_servos_uart_baud(servos, k_dynamixel_bauds[b]);
+                target.huartx = servos[0].huartx;
+                alive = ping(target);
+            }
+            if (!alive) {
+                sync_servos_uart_baud(servos, orig_baud);
+            }
+        }
+
         if (alive) {
             usb_ok();
         } else {
@@ -828,10 +914,31 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
 
     case CMD_GET_BAUD:
     {
-        uint32_t baud = scanBaudRate(servos[0]);
+        while (*p && *p != ' ' && *p != '\r' && *p != '\n') { p++; }
+        int id = -1;
+        uint32_t baud = 0;
+
+        if (parse_int_token(&p, &id)) {
+            if (id < ID_MIN || id > ID_MAX || id == BROADCAST_ID) {
+                usb_err("ERR ID\r\n");
+                break;
+            }
+            Servo target = (id < MAX_SERVOS) ? servos[id] : servos[0];
+            target.id = (uint8_t)id;
+            baud = scanBaudRate(target);
+        } else {
+            for (int idx = 0; idx < MAX_SERVOS && baud == 0; idx++) {
+                baud = scanBaudRate(servos[idx]);
+            }
+        }
+
+        if (baud != 0) {
+            sync_servos_uart_baud(servos, baud);
+        }
+
         char msg[32];
         snprintf(msg, sizeof(msg), "%lu\r\n", baud);
-        CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+        usb_send(msg);
         break;
     }
 
@@ -920,7 +1027,7 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         {
             char msg[16];
             snprintf(msg, sizeof(msg), "%u\r\n", id);
-            CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+            usb_send(msg);
         }
         break;
     }
@@ -934,12 +1041,13 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
         }
         else
         {
+            sync_servos_uart_baud(servos, res.baud);
             char msg[48];
             snprintf(msg, sizeof(msg),
                      "ID=%u BAUD=%lu\r\n",
                      res.id, res.baud);
 
-            CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
+            usb_send(msg);
         }
         break;
     }
@@ -964,6 +1072,9 @@ void USB_Command_Handle(uint8_t *data, uint32_t len, Servo *servos)
 
         Status_Packet st = changeBaudRate(baud, servos[idx]);
         print_status(st, 0);
+        if ((st.Error & 0x80) == 0 && st.Header_1 == HEADER && st.Header_2 == HEADER) {
+            sync_servos_uart_baud(servos, baud);
+        }
 
         usb_ok();
         break;
@@ -1388,9 +1499,16 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART1_UART_Init();
+#if USE_CAN_TRANSPORT
+  MX_CAN_Init();
+#else
   MX_USB_DEVICE_Init();
+#endif
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
+#if USE_CAN_TRANSPORT
+  CAN_Bridge_Init(&hcan);
+#endif
   UART_HandleTypeDef servo1_UART_Handle = AxelFlow_UART_Init(USART1, 1000000);
   servos[0] = AxelFlow_servo_init(0x00, &servo1_UART_Handle, false);
   servos[1]= AxelFlow_servo_init(0x01 ,&servo1_UART_Handle, false);
@@ -1402,30 +1520,30 @@ int main(void)
   servos[7]= AxelFlow_servo_init(0x07 ,&servo1_UART_Handle, false);
   servos[8]= AxelFlow_servo_init(0x08 ,&servo1_UART_Handle, false);
   servos[9]= AxelFlow_servo_init(0x09 ,&servo1_UART_Handle, false);
-for(int i = 0; i<10; i++)
-{
-	Status_Packet set_status = setCCWLimit(300, servos[i]);
-	  print_status(set_status, 0);
+  for (int i = 0; i < MAX_SERVOS; i++)
+  {
+      if (!ping(servos[i]))
+      {
+          Status_Packet empty = {0};
+          print_status(empty, 0);
+          continue;
+      }
 
-	  set_status = setCWLimit(0, servos[i]);
-	  print_status(set_status, 0);
-	  HAL_Delay(10);
-	    setMaxTorque(100,servos[i]);
-	    HAL_Delay(10);
-	    setRunningTorque(100, servos[i]);
-	    HAL_Delay(10);
-	    setTorqueEnableStatus(1,servos[i]);
-	    HAL_Delay(10);
+      Status_Packet set_status = setCCWLimit(300, servos[i]);
+      print_status(set_status, 0);
 
-        print_status(set_status, 0);
+      set_status = setCWLimit(0, servos[i]);
+      print_status(set_status, 0);
+      HAL_Delay(10);
+      setMaxTorque(100, servos[i]);
+      HAL_Delay(10);
+      setRunningTorque(100, servos[i]);
+      HAL_Delay(10);
+      setTorqueEnableStatus(1, servos[i]);
+      HAL_Delay(10);
 
-}
-
-
-
-  float torque =getMaxTorque(servos[0]);
-  float fm = getTorqueEnableStatus(servos[0]);
-  //idunknown=scanID(servos[0]);
+      print_status(set_status, 0);
+  }
 
   /* USER CODE END 2 */
 
@@ -1433,9 +1551,6 @@ for(int i = 0; i<10; i++)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  char msg[32];
-	        snprintf(msg, sizeof(msg), "%f\r\n", fm);
-	        //CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
 //	  status = setPosition(10, servo1);
 //	     print_status(status, 0);
 //	     HAL_Delay(1000);
@@ -1452,16 +1567,40 @@ for(int i = 0; i<10; i++)
 //		  CDC_Transmit_FS((uint8_t*)message, strlen(message));
 
 
+#if USE_CAN_TRANSPORT
+	  char cmd_buf[CAN_RX_BUFFER_SIZE];
+	  while (CAN_Bridge_ReadLine(cmd_buf, sizeof(cmd_buf)))
+	  {
+		  uint32_t cmd_len = (uint32_t)strlen(cmd_buf);
+		  load_monitor_active = 0U;
+		  USB_Command_Handle((uint8_t *)cmd_buf, cmd_len, servos);
+	  }
+#else
 	  if (usb_rx_flag)           // only enter when new data arrives
 	  {
 		  usb_rx_flag = 0;       // clear immediately
 		  usb_rx_buffer[usb_rx_length] = '\0';
+		  load_monitor_active = 0U;
 		  USB_Command_Handle(usb_rx_buffer, usb_rx_length, servos);
 //		  char msg[32];
 //		  snprintf(msg, sizeof(msg), "%i\r\n", scanID(servos[0]));
 //		  CDC_Transmit_FS((uint8_t *)msg, strlen(msg));
 
 		  usb_rx_length = 0;
+	  }
+#endif
+
+	  if (load_monitor_active)
+	  {
+		  uint32_t now = HAL_GetTick();
+		  if ((now - load_monitor_last_tick) >= 50U)
+		  {
+			  load_monitor_last_tick = now;
+			  float load = getPresentLoad(load_monitor_servo);
+			  char load_msg[32];
+			  snprintf(load_msg, sizeof(load_msg), "LOAD: %.3f\r\n", load);
+			  usb_send(load_msg);
+		  }
 	  }
 
     /* USER CODE END WHILE */
@@ -1624,7 +1763,33 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+#if USE_CAN_TRANSPORT
+/**
+  * @brief CAN Initialization Function
+  *        APB1 (PCLK1) = 24 MHz -> 24 MHz / (3 * (1 + 13 + 2)) = 500 kbps.
+  * @param None
+  * @retval None
+  */
+static void MX_CAN_Init(void)
+{
+  hcan.Instance = CAN1;
+  hcan.Init.Prescaler = 3;
+  hcan.Init.Mode = CAN_MODE_NORMAL;
+  hcan.Init.SyncJumpWidth = CAN_SJW_1TQ;
+  hcan.Init.TimeSeg1 = CAN_BS1_13TQ;
+  hcan.Init.TimeSeg2 = CAN_BS2_2TQ;
+  hcan.Init.TimeTriggeredMode = DISABLE;
+  hcan.Init.AutoBusOff = ENABLE;
+  hcan.Init.AutoWakeUp = DISABLE;
+  hcan.Init.AutoRetransmission = ENABLE;
+  hcan.Init.ReceiveFifoLocked = DISABLE;
+  hcan.Init.TransmitFifoPriority = ENABLE;
+  if (HAL_CAN_Init(&hcan) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+#endif
 /* USER CODE END 4 */
 
 /**

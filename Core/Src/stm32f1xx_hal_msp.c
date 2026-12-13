@@ -21,7 +21,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 /* USER CODE BEGIN Includes */
-
+#include "can_bridge.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -220,5 +220,76 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* huart)
 }
 
 /* USER CODE BEGIN 1 */
+#if USE_CAN_TRANSPORT
+/**
+  * @brief CAN MSP Initialization
+  *        Configures CAN1 clock, GPIO pins (PA11/PA12 or PB8/PB9), and RX0 IRQ.
+  * @param hcan_handle: CAN handle pointer
+  * @retval None
+  */
+void HAL_CAN_MspInit(CAN_HandleTypeDef* hcan_handle)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  if (hcan_handle->Instance == CAN1)
+  {
+    __HAL_RCC_CAN1_CLK_ENABLE();
+    __HAL_RCC_AFIO_CLK_ENABLE();
 
+#if CAN_REMAP_PB8_PB9
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_AFIO_REMAP_CAN1_2();
+    /**CAN GPIO Configuration
+    PB8     ------> CAN_RX
+    PB9     ------> CAN_TX
+    */
+    GPIO_InitStruct.Pin = GPIO_PIN_8;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+    GPIO_InitStruct.Pin = GPIO_PIN_9;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+#else
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    /**CAN GPIO Configuration
+    PA11    ------> CAN_RX
+    PA12    ------> CAN_TX
+    */
+    GPIO_InitStruct.Pin = GPIO_PIN_11;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    GPIO_InitStruct.Pin = GPIO_PIN_12;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+#endif
+
+    HAL_NVIC_SetPriority(USB_LP_CAN1_RX0_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
+  }
+}
+
+/**
+  * @brief CAN MSP De-Initialization
+  * @param hcan_handle: CAN handle pointer
+  * @retval None
+  */
+void HAL_CAN_MspDeInit(CAN_HandleTypeDef* hcan_handle)
+{
+  if (hcan_handle->Instance == CAN1)
+  {
+    __HAL_RCC_CAN1_CLK_DISABLE();
+#if CAN_REMAP_PB8_PB9
+    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_8 | GPIO_PIN_9);
+#else
+    HAL_GPIO_DeInit(GPIOA, GPIO_PIN_11 | GPIO_PIN_12);
+#endif
+    HAL_NVIC_DisableIRQ(USB_LP_CAN1_RX0_IRQn);
+  }
+}
+#endif /* USE_CAN_TRANSPORT */
 /* USER CODE END 1 */
